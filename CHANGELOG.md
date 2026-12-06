@@ -2,6 +2,11 @@
 
 All notable changes to `aspire_data`.
 
+## [0.27.2] - 2026-12-06
+
+### Fixed
+- `SamsClient` trusts the public DigiCert G5 TLS RSA4096 SHA384 2021 CA1 intermediate (`sams_ssl_context()`). sports.aspire.qa's renewed cert (2026-12-05) is served without it, so every SAMS call from Linux (Connect, VMs) failed verification; Windows hid it by fetching the intermediate itself. Drop once IT serves the full chain.
+
 ## [0.27.0] - 2026-11-07
 
 ### Added
