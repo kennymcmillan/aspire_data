@@ -10,6 +10,9 @@ All notable changes to `aspire_data`.
   downloaded only when its cTag moved (eTag when no cTag) or no copy exists, once per change (lock file).
   A daemon thread re-checks files read in the last 15 min every 60 s. A failed check keeps the last good
   copy; `status()` gives fetched_at / checked_at / error for a 'data as of' line. `refresh()` after a save.
+  The poller checks up to 20 files per Graph `$batch` request. `read_table(drive, path)` parses Excel with
+  calamine when installed (else openpyxl) and keeps Parquet copies, so a new worker skips the Excel parse.
+  Extra: `aspire_data[sharepoint]`.
 
 ## [0.27.2] - 2026-12-06
 

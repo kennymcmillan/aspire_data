@@ -102,3 +102,48 @@ def test_parse_runs_once_per_version(g):
     g.meta["cTag"], g.blob = "c2", b"v2"
     sp.refresh("D", "a.csv")
     assert sp.read("D", "a.csv", parse) == "v2" and len(n) == 2
+
+
+def test_poller_batch_checks_and_downloads_only_changed(g, monkeypatch):
+    sp.read_bytes("D", "a.csv")
+    sp.read_bytes("D", "b.csv")
+    calls = []
+
+    def batch(paths):
+        calls.append(paths)
+        return {p: {"status": 200, "body": dict(g.meta, cTag="c2" if "b.csv" in p else "c1")} for p in paths}
+    monkeypatch.setattr(sp, "_batch", batch)
+    before = g.calls["meta"]
+    g.blob = b"v2"
+    sp._check_many([(k, e) for k, e in sp._entries.items()])
+    assert len(calls) == 1 and len(calls[0]) == 2       # one request for both files
+    assert sp.read_bytes("D", "a.csv") == b"v1" and sp.read_bytes("D", "b.csv") == b"v2"
+    assert g.calls["meta"] == before and g.calls["content"] == 3
+
+
+def test_batch_item_error_keeps_copy(g, monkeypatch):
+    sp.read_bytes("D", "a.csv")
+    monkeypatch.setattr(sp, "_batch", lambda paths: {p: {"status": 404, "body": {"error": {"message": "gone"}}}
+                                                    for p in paths})
+    sp._check_many(list(sp._entries.items()))
+    assert sp.read_bytes("D", "a.csv") == b"v1" and "404" in sp.status("D", "a.csv")["error"]
+
+
+def test_read_table_parses_once_and_parquet_serves_new_worker(g, monkeypatch):
+    import io
+
+    import pandas as pd
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf) as w:
+        pd.DataFrame({"id": [1, 2], "cmj": [41.5, 38.2]}).to_excel(w, sheet_name="A", index=False)
+        pd.DataFrame({"x": ["p", "q"]}).to_excel(w, sheet_name="B", index=False)
+    g.blob = buf.getvalue()
+    parses = []
+    real = sp._parse_tables
+    monkeypatch.setattr(sp, "_parse_tables", lambda b, p: parses.append(1) or real(b, p))
+    t = sp.read_table("D", "t.xlsx")
+    assert list(t) == ["A", "B"] and t["A"]["cmj"].tolist() == [41.5, 38.2]
+    sp.read_table("D", "t.xlsx")
+    sp._entries.clear()                                   # new worker: Parquet, no Excel parse
+    t2 = sp.read_table("D", "t.xlsx")
+    assert len(parses) == 1 and t2["B"].equals(t["B"])

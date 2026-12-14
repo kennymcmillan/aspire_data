@@ -6,6 +6,7 @@ THE one way an app reads a SharePoint file (Graph, app-only token from the Conne
 
     drive = sp.drive_id("/sites/Sports_Science_data")            # cached
     df = sp.read(drive, "Table Tennis/plan.xlsx", parse=pd.read_excel_bytes)
+    sheets = sp.read_table(drive, "Table Tennis/plan.xlsx")      # {sheet: DataFrame}; CSV -> {"csv": df}
     sp.status(drive, "Table Tennis/plan.xlsx")   # {"fetched_at", "checked_at", "error", ...}
 
 Rules baked in (Kenny's spec, 2026-12-14):
@@ -19,6 +20,10 @@ Rules baked in (Kenny's spec, 2026-12-14):
   * Copies live on disk in CACHE_DIR (env ASPIRE_SHAREPOINT_CACHE, default <tmp>/aspire_sharepoint),
     keyed by drive + path + tag, with a lock file per download: workers, sessions and apps that
     share the directory download each change once.
+  * The poller checks up to 20 files per Graph $batch request.
+  * read_table() parses Excel with calamine (fast, Rust) when installed, else openpyxl, and keeps the
+    tables as Parquet beside the file: a new worker loads Parquet instead of parsing Excel again.
+    pip install "aspire_data[sharepoint]" brings pandas, pyarrow and python-calamine.
 """
 from __future__ import annotations
 
@@ -34,8 +39,8 @@ from urllib.parse import quote
 
 import httpx
 
-__all__ = ["read", "read_bytes", "refresh", "status", "drive_id", "set_token", "SharePointError",
-           "POLL_S", "IDLE_S"]
+__all__ = ["read", "read_bytes", "read_table", "refresh", "status", "drive_id", "set_token",
+           "SharePointError", "POLL_S", "IDLE_S"]
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 HOST = os.environ.get("SHAREPOINT_HOST", "aspirezoneqa.sharepoint.com")
@@ -88,6 +93,19 @@ def _get(path: str, raw: bool = False):
     return r.content if raw else r.json()
 
 
+BATCH_MAX = 20      # Graph's limit per $batch request
+
+
+def _batch(paths: list[str]) -> dict[str, dict]:
+    """GET many Graph paths in one $batch call: {path: {"status": int, "body": dict}}. Patched in tests."""
+    r = httpx.post(GRAPH + "/$batch", headers={"Authorization": f"Bearer {_token()}"}, timeout=TIMEOUT,
+                   json={"requests": [{"id": str(i), "method": "GET", "url": p} for i, p in enumerate(paths)]})
+    if r.status_code >= 400:
+        raise SharePointError(r.status_code, r.text[:200])
+    return {paths[int(x["id"])]: {"status": x.get("status", 0), "body": x.get("body") or {}}
+            for x in r.json().get("responses", [])}
+
+
 _drives: dict[tuple[str, str], str] = {}
 
 
@@ -107,8 +125,12 @@ def drive_id(site_path: str, library: str = "") -> str:
     return _drives[k]
 
 
+def _meta_path(drive: str, path: str) -> str:
+    return f"/drives/{drive}/root:/{quote(path.strip('/'))}?$select=id,cTag,eTag,size,lastModifiedDateTime"
+
+
 def _meta(drive: str, path: str) -> dict:
-    return _get(f"/drives/{drive}/root:/{quote(path.strip('/'))}?$select=id,cTag,eTag,size,lastModifiedDateTime")
+    return _get(_meta_path(drive, path))
 
 
 def _tag(meta: dict) -> str:
@@ -191,10 +213,11 @@ def _lock_file(stem: Path, wait_s: float = TIMEOUT) -> int | None:
             time.sleep(0.25)
 
 
-def _check(drive: str, path: str, e: _Entry) -> None:
-    """Compare the live tag with ours; download only on a change. Caller holds e.lock."""
+def _check(drive: str, path: str, e: _Entry, meta: dict | None = None) -> None:
+    """Compare the live tag with ours; download only on a change. Caller holds e.lock.
+    meta: the item's metadata when the caller already has it (from a $batch)."""
     try:
-        meta = _meta(drive, path)
+        meta = meta or _meta(drive, path)
         tag = _tag(meta)
         e.checked_at = time.time()
         if e.blob is not None and tag == e.tag:
@@ -237,12 +260,34 @@ def _poll_forever() -> None:
         now = time.time()
         with _entries_lock:
             live = [(k, e) for k, e in _entries.items() if now - e.last_read < IDLE_S]
-        for (drive, path), e in live:
-            if e.lock.acquire(blocking=False):        # a reader is already fetching it
-                try:
-                    _check(drive, path, e)
-                finally:
-                    e.lock.release()
+        for i in range(0, len(live), BATCH_MAX):
+            _check_many(live[i:i + BATCH_MAX])
+
+
+def _check_many(group: list) -> None:
+    """Check up to BATCH_MAX files in one $batch; download only those whose tag moved."""
+    paths = {k: _meta_path(*k) for k, _ in group}
+    try:
+        got = _batch(list(paths.values()))
+    except Exception as ex:  # noqa: BLE001 - whole batch failed: keep every copy, note it
+        for _, e in group:
+            e.error = f"{type(ex).__name__}: {ex}"
+        return
+    for k, e in group:
+        res = got.get(paths[k], {"status": 0, "body": {}})
+        if res["status"] != 200:
+            msg = (res["body"].get("error") or {}).get("message", "") if isinstance(res["body"], dict) else ""
+            e.error = f"SharePointError: SharePoint said HTTP {res['status']}: {msg}"
+            continue
+        e.checked_at = time.time()
+        if e.blob is not None and _tag(res["body"]) == e.tag:
+            e.error = ""
+            continue
+        if e.lock.acquire(blocking=False):            # a reader is already fetching it
+            try:
+                _check(*k, e, meta=res["body"])
+            finally:
+                e.lock.release()
 
 
 def _ensure_poller() -> None:
@@ -299,3 +344,65 @@ def status(drive: str, path: str) -> dict:
     e = _entry(drive, path)
     return {"has_copy": e.blob is not None, "fetched_at": e.fetched_at or None, "checked_at": e.checked_at or None,
             "modified": e.modified, "tag": e.tag, "error": e.error}
+
+
+def _excel_engine() -> str:
+    try:
+        import python_calamine  # noqa: F401
+        return "calamine"
+    except ImportError:
+        return "openpyxl"
+
+
+def _parse_tables(blob: bytes, path: str) -> dict:
+    import io
+
+    import pandas as pd
+    if path.lower().endswith(".csv"):
+        return {"csv": pd.read_csv(io.BytesIO(blob))}
+    return pd.read_excel(io.BytesIO(blob), sheet_name=None, engine=_excel_engine())
+
+
+def read_table(drive: str, path: str) -> dict:
+    """Every sheet of an Excel file ({sheet: DataFrame}) or the CSV ({"csv": df}).
+    Parsed once per file version; kept as Parquet on disk for the next worker or app."""
+    blob = read_bytes(drive, path)
+    e = _entry(drive, path)
+    key = ("tables",)
+    if e.blob is blob and key in e.parsed:
+        return e.parsed[key]
+    tag = e.tag
+    tables = _load_parquet(_stem(drive, path), tag)
+    if tables is None:
+        tables = _parse_tables(blob, path)
+        _save_parquet(_stem(drive, path), tag, tables)
+    if e.blob is blob:
+        e.parsed[key] = tables
+    return tables
+
+
+def _load_parquet(stem: Path, tag: str) -> dict | None:
+    try:
+        import pandas as pd
+        m = json.loads(stem.with_suffix(".tables.json").read_text())
+        if m.get("tag") != tag:
+            return None
+        return {name: pd.read_parquet(stem.with_suffix(f".t{i}.parquet")) for i, name in enumerate(m["sheets"])}
+    except Exception:  # noqa: BLE001 - no Parquet copy, or a broken one: parse the file instead
+        return None
+
+
+def _save_parquet(stem: Path, tag: str, tables: dict) -> None:
+    """Best effort: a sheet pyarrow cannot store (mixed-type column) leaves no Parquet; Excel is parsed next time."""
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        for i, df in enumerate(tables.values()):
+            tmp = stem.with_suffix(f".t{i}.parquet.{os.getpid()}.{threading.get_ident()}.tmp")
+            df.to_parquet(tmp, index=False)
+            os.replace(tmp, stem.with_suffix(f".t{i}.parquet"))
+        tmp = stem.with_suffix(f".tables.json.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"tag": tag, "sheets": list(tables)}))
+        os.replace(tmp, stem.with_suffix(".tables.json"))    # written last: the json marks a complete set
+    except Exception:  # noqa: BLE001
+        for t in stem.parent.glob(stem.name + ".t*.tmp"):
+            t.unlink(missing_ok=True)

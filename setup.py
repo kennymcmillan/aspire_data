@@ -26,6 +26,7 @@ setup(
         "hana":       ["hdbcli>=2.20"],
         "duckdb":     ["duckdb>=1.1"],
         "pins":       ["pins>=0.8", "pandas>=2.0"],
+        "sharepoint": ["pandas>=2.2", "pyarrow>=14", "python-calamine>=0.2", "openpyxl>=3.1"],
         "all": [
             "aiomysql>=0.2.0", "pymysql>=1.1",
             "asyncpg>=0.29", "psycopg[binary]>=3.2",
