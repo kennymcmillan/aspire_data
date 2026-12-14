@@ -2,6 +2,15 @@
 
 All notable changes to `aspire_data`.
 
+## [0.28.0] - 2026-12-14
+
+### Added
+- `aspire_data.sharepoint`: the one way an app reads a SharePoint file. `read(drive, path, parse)` answers
+  from cache at once (memory, then a disk copy shared by every worker and app on the host); a file is
+  downloaded only when its cTag moved (eTag when no cTag) or no copy exists, once per change (lock file).
+  A daemon thread re-checks files read in the last 15 min every 60 s. A failed check keeps the last good
+  copy; `status()` gives fetched_at / checked_at / error for a 'data as of' line. `refresh()` after a save.
+
 ## [0.27.2] - 2026-12-06
 
 ### Fixed
