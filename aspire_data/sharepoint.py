@@ -5,7 +5,7 @@ THE one way an app reads a SharePoint file (Graph, app-only token from the Conne
     from aspire_data import sharepoint as sp
 
     drive = sp.drive_id("/sites/Sports_Science_data")            # cached
-    df = sp.read(drive, "Table Tennis/plan.xlsx", parse=pd.read_excel_bytes)
+    cfg = sp.read(drive, "Table Tennis/settings.json", parse=json.loads)  # any parse fn, run once per version
     sheets = sp.read_table(drive, "Table Tennis/plan.xlsx")      # {sheet: DataFrame}; CSV -> {"csv": df}
     sp.status(drive, "Table Tennis/plan.xlsx")   # {"fetched_at", "checked_at", "error", ...}
 
