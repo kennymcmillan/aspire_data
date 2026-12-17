@@ -184,3 +184,16 @@ def test_hurdles_and_steeple_map_to_their_norms_with_youth_heights():
     assert map_norm_event("400m Hurdles", 19) == "400mH"
     assert map_norm_event("3000m Steeplechase") == "3000mSC"
     assert map_norm_event("4 x 400m") is None
+
+
+def test_110mh_youth_reads_plain_norms_not_broken_height_variants():
+    # Shapes as in Oracle on 2026-12-17: (91cm) youth rows hold 26-39 s marks, plain 110mH is sane.
+    from aspire_data.benchmarks import map_norm_event
+    norms = pd.DataFrame([
+        {"event": "110mH (91cm)", "age_bin": "16.5 - 17.5", "p0": 37.83, "p50": 29.07, "p100": 26.04},
+        {"event": "110mH", "age_bin": "15.5 - 16.5", "p0": 20.0, "p50": 15.35, "p90": 14.331, "p100": 13.92},
+        {"event": "110mH", "age_bin": "16.5 - 17.5", "p0": 20.0, "p50": 15.42, "p90": 14.33, "p100": 13.32},
+    ])
+    assert map_norm_event("110m Hurdles", 17) == "110mH"
+    assert 49 < percentile_of_mark("110m Hurdles", 15.37, age=17.0, norms=norms) < 52
+    assert 95 < percentile_of_mark("110m Hurdles", 14.01, age=16.0, norms=norms) < 100

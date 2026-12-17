@@ -185,7 +185,9 @@ _IMPLEMENT_BY_AGE = {
     "Hammer Throw":  [(14, "(3kg)"), (16, "(4kg)"), (18, "(5kg)"), (20, "(6kg)"), (999, "")],
     "Javelin Throw": [(12, "(400g)"), (14, "(500g)"), (16, "(600g)"),
                       (18, "(700g)"), (999, "(800g)")],
-    "110mH":         [(16, "(84cm)"), (18, "(91cm)"), (20, "(99cm)"), (999, "")],
+    # 110mH: no height variants on purpose. The (91cm)/(99cm) rows for ages 14-20 hold 26-39 s marks and the
+    # (84cm) rows are mostly one athlete (checked 2026-12-17), so every real youth mark read P100. The plain
+    # 110mH norms are smooth by age (p50 16.6 s at 15 -> 14.9 s at 20), so every age reads those.
     # 400mH: no (84cm) variant on purpose. Its rows for ages 15-20 are corrupt in the norms table (p50 ~110-119 s,
     # checked 2026-10-11); the plain 400mH norms are sane from age 14, so every age reads those.
 }

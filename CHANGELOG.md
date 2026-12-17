@@ -2,6 +2,13 @@
 
 All notable changes to `aspire_data`.
 
+## [0.28.1] - 2026-12-17
+
+### Fixed
+- `percentile_of_mark` / `map_norm_event`: 110m Hurdles reads the plain `110mH` norms at every age. The
+  (91cm)/(99cm) youth rows in `aspire_data_event_percentiles` hold 26-39 s marks and the (84cm) rows are mostly
+  one athlete, so every real youth hurdles mark read P100 (a 14.01 and a 15.37 both showed 100th).
+
 ## [0.28.0] - 2026-12-14
 
 ### Added
